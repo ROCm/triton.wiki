@@ -22,15 +22,15 @@ Here is a list of kernel arguments that can be tuned:
 > 3. For kernels that fuse a single GEMM with another non GEMM operator (e.g. reLU activation), set  num_stages=0
 > 4. For kernels that have no GEMMs, set num_stages to 1
 
-* waves_per_eu=n. (Check [section](https://docs.google.com/document/d/1fRHLMmNmM_gXl_-RvBMp45MeDv1eTGvphUO264QamNQ/edit#heading=h.t5gpv3it7q28) for how to compute occupancy) This is new on AMD GPUs. It hints the compiler to reduce vector general purpose register(VGPR) ( \to a level such that occupancy = n could be achieved. This only helps if both of the following satisfy:
+* waves_per_eu=n. (Check [section](https://github.com/ROCm/triton/wiki/General-Guide-of-AMD-Triton-Performance-Optimization#understandcompute-the-occupancy-of-the-kernel) for how to compute occupancy) This is new on AMD GPUs. It hints the compiler to reduce vector general purpose register(VGPR) ( \to a level such that occupancy = n could be achieved. This only helps if both of the following satisfy:
 > 1. The occupancy of the kernel is limited by VGPR usage.
-> 2. The current VGPR usage is only a few above a boundary in table 1 in this[ link.](https://gpuopen.com/learn/amd-lab-notes/amd-lab-notes-register-pressure-readme/)  
+> 2. The current VGPR usage is only a few above a boundary in Table.1 in [AMD lab notes](https://gpuopen.com/learn/amd-lab-notes/amd-lab-notes-register-pressure-readme/).
 
-> For example, according to the table in the link, the available VGPR is 512 per Execution Unit (EU) and VGPR is allocated at the unit of 16. If the current VGPR usage is 170, the actual requested VGPR will be 176, so the occupancy is only 2 waves/CU since 176 x 3 > 512. Then if we set waves_per_eu to 3, the LLVM backend will try to bring VGPR usage down so that we might fit 3 waves/EU.
+> For example, according to Table.1 in the [AMD lab notes](https://gpuopen.com/learn/amd-lab-notes/amd-lab-notes-register-pressure-readme/), the available VGPR is 512 per Execution Unit (EU) and VGPR is allocated at the unit of 16. If the current VGPR usage is 170, the actual requested VGPR will be 176, so the occupancy is only 2 waves/CU since 176 x 3 > 512. Then if we set waves_per_eu to 3, the LLVM backend will try to bring VGPR usage down so that we might fit 3 waves/EU.
 * Tile sizes: BLOCK_M, BLOCK_N, BLOCK_K. This needs to be tuned. We want tile sizes large enough to maximize the efficiency of memory-to-computation ratio, but small enough to parallelize the greatest number of WGs at the grid level.
-* matrix_instr_nonkdim: this is an experimental feature for FA-like kernels. It can choose the size of MFMA instruction used. For GEMM kernels on MI300X, we found that mfma_16x16 has better performance than mfma_32x32 even for large tile/GEMM sizes.
-> 1. Matrix_instr_nonkdim = 16: mfma_16x16 is used
-> 2. Matrix_instr_nonkdim = 32: mfma_32x32 is used
+* `matrix_instr_nonkdim`: this is an experimental feature for FA-like kernels. It can choose the size of MFMA instruction used. For GEMM kernels on MI300X, we found that mfma_16x16 has better performance than mfma_32x32 even for large tile/GEMM sizes.
+> 1. `Matrix_instr_nonkdim = 16`: mfma_16x16 is used
+> 2. `Matrix_instr_nonkdim = 32`: mfma_32x32 is used
 
 * There is one environment variable that should be turned on in most cases:
 >  `OPTIMIZE_EPILOGUE=1` will enable the optimize_epilogue pass, which removes the convert_layout in the epilogue. By default, the results of MFMA instruction are converted to blocked layout, which leads to global_store with maximum vector length, i.e. global_store_dwordx4. This is done implicitly with LDS as the intermediate buffer to achieve data exchange between threads. And padding is used in LDS to avoid bank conflicts. This usually leads to extra LDS usage which may reduce occupancy. Setting `OPTIMIZE_EPILOGUE=1` will have the effect of storing the result in the MFMA layout. This reduces the efficiency of global stores but has insignificant influence on kernel execution time.
@@ -76,8 +76,8 @@ The general guideline is:
 > 4. If you spot anything inefficient, you can trace it back to LLVM IR, TTGIR and even TTIR to see where the problem comes from. If you spot it during compiler optimization, activate the MLIR dump and check which optimization pass caused the problem.
 
 # Tools (rocprof, omniperf)
-*Rocprof is our profiling tool to collect various performance metrics of a kernel execution. Instructions of rocprof is located at: [ROCProfilerV1 User Manual — rocprofiler 2.0.0 Documentation (amd.com)](https://rocm.docs.amd.com/projects/rocprofiler/en/latest/rocprofv1.html)
-*Omniperf builds upon rocprof but provides more guided analysis. The instructions for omniperf are located at: [Welcome to the Omniperf Documentation! — Omniperf documentation (amdresearch.github.io)](https://amdresearch.github.io/omniperf/).
+* Rocprof is our profiling tool to collect various performance metrics of a kernel execution. Instructions of rocprof is located at: [ROCProfilerV1 User Manual — rocprofiler 2.0.0 Documentation (amd.com)](https://rocm.docs.amd.com/projects/rocprofiler/en/latest/rocprofv1.html).
+* Omniperf builds upon rocprof but provides more guided analysis. The instructions for omniperf are located at: [Welcome to the Omniperf Documentation! — Omniperf documentation (amdresearch.github.io)](https://github.com/ROCm/omniperf).
 
 # Understand/Compute the occupancy of the kernel
 * Get the VGPR count, search for .vgpr_count in the ISA, say it is N
@@ -93,7 +93,7 @@ The general guideline is:
 > 3. `python kernel.py | | grep "triton_gpu.num-warps " | tail -n 1`
 > 4. Look for something like `“triton_gpu.num-warps" = 8` it means 8 waves per workgroup
 
-* Compute occupancy limited by VGPR based on N according to table 1 in this[ link.](https://gpuopen.com/learn/amd-lab-notes/amd-lab-notes-register-pressure-readme/) Say you got waves per EU as occ_vgpr.
+* Compute occupancy limited by VGPR based on N according to Table.1 in [AMD lab notes](https://gpuopen.com/learn/amd-lab-notes/amd-lab-notes-register-pressure-readme/). Say you got waves per EU as `occ_vgpr`.
 * Compute occupancy limited by LDS based on L by: `occ_lds = floor(65536 / L)`.
 
 Then the occupancy is `occ = min(floor(occ_vgpr * 4 / nW), occ_lds) * nW / 4`         	                                    
@@ -112,7 +112,7 @@ Then the true occ is the minimum of the two. The above logic is available in [oc
 > 3. `torch._inductor.max_autotune_gemm_backends/TORCHINDUCTOR_MAX_AUTOTUNE_GEMM_BACKENDS` - Selects the candidate backends for mm autotuning Defaults to “TRITON,ATEN”, NV also includes CUTLASS tuning option. Limiting this to “TRITON” may improve performance by enabling more fused mm kernels instead of going to rocBlas
 * For further mm tuning coordinate_descent tuning may improve performance, which attempts
    1. `torch._inductor.config.coordinate_descent_tuning=True/TORCHINDUCTOR_COORDINATE_DESCENT_TUNING=1`
-* Inference can see large improvements on AMD by utilising `torch._inductor.config.freezing=True`/TORCHINDUCTOR_FREEZING=1, which inlines weights as constants and enables constant folding optimisations.
+* Inference can see large improvements on AMD by utilising `torch._inductor.config.freezing=True/TORCHINDUCTOR_FREEZING=1`, which inlines weights as constants and enables constant folding optimisations.
 * Enabling inductor’s cpp_wrapper may improve overhead, this will generate a c++ code which launches Triton binaries directly with hipModuleLaunchKernel and relies on hipification. (Note: We are still failing a few tests regarding this feature) - `torch._inductor.config.cpp_wrapper=True`/TORCHINDUCTOR_CPP_WRAPPER=1
 * For NHWC convolutions workloads `torch._inductor.config.layout_optimization=True`/TORCHINDUCTOR_LAYOUT_OPTIMIZATION=` can help be enforcing channels_last format throughout the graph avoiding any additional transposes added by inductor. (Note: PYTORCH_MIOPEN_SUGGEST_NHWC=1 recommended if using this)
 * If need to extract the triton kernel TORCH_COMPILE_DEBUG creates a torch_compile_debug/ directory at current path, in output_code.py the code-strings for the triton kernels are defined. Manual work is then required to strip out the kernel and create kernel compilation/launch via triton.
