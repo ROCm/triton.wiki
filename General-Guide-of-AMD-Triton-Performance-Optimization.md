@@ -253,4 +253,4 @@ else
 fi
 ```
 
-Note (name sorted alphabetically): Jason Furmanek, Vinayak Gokhale, Jack Taylor, Peng Sun, Shucai Xiao, Lei Zhang, and Lixun Zhang contribute to the contents together.
+Note (names are in alphabetical order): Jason Furmanek, Vinayak Gokhale, Jack Taylor, Peng Sun, Shucai Xiao, Lei Zhang, and Lixun Zhang contribute to the contents together.
