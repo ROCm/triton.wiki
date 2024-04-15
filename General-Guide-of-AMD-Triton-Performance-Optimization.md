@@ -76,8 +76,8 @@ The general guideline is:
 > 4. If you spot anything inefficient, you can trace it back to LLVM IR, TTGIR and even TTIR to see where the problem comes from. If you spot it during compiler optimization, activate the MLIR dump and check which optimization pass caused the problem.
 
 # Tools (rocprof, omniperf)
-* Rocprof is our profiling tool to collect various performance metrics of a kernel execution. Instructions of rocprof is located at: [ROCProfilerV1 User Manual — rocprofiler 2.0.0 Documentation (amd.com)](https://rocm.docs.amd.com/projects/rocprofiler/en/latest/rocprofv1.html).
-* Omniperf builds upon rocprof but provides more guided analysis. The instructions for omniperf are located at: [Welcome to the Omniperf Documentation! — Omniperf documentation (amdresearch.github.io)](https://github.com/ROCm/omniperf).
+* Rocprof is our profiling tool to collect various performance metrics of a kernel execution. Instructions of rocprof is located at: [ROCProfilerV1 User Manual](https://rocm.docs.amd.com/projects/rocprofiler/en/latest/rocprofv1.html).
+* Omniperf builds upon rocprof but provides more guided analysis. The instructions for omniperf are located at: [Welcome to the Omniperf Documentation! — Omniperf documentation](https://rocm.github.io/omniperf/).
 
 # Understand/Compute the occupancy of the kernel
 * Get the VGPR count, search for .vgpr_count in the ISA, say it is N
