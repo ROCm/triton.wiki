@@ -60,7 +60,9 @@ In Triton, we have different layouts, including blocked layout, shared layout, a
 %300 = triton_gpu.convert_layout %299 : (tensor<32x64xf16, #shared2>) -> tensor<32x64xf16, #triton_gpu.dot_op<{opIdx = 1, parent = #mfma, kWidth = 4}>> loc(#loc197)
 ```
 From the IR here, we can see i32 data is loaded from global memory to registers. With a few element-wise operations in registers, then it is stored in shared memory for the transpose operation, which needs data movement across different threads. With transpose done, it is loaded from LDS to register again, with a few more element-wise operations, they are stored to LDS again. Last step is loaded from LDS to registers and converted to the dot operand layout.
- We can see from the IR that it uses the LDS twice, one is for the transpose, the other is to convert blocked layout to dot operand layout.
+We can see from the IR that it uses the LDS twice, one is for the transpose, the other is to convert blocked layout to dot operand layout.
+
+A note on transpose operations: Some times transpose operations can be absorbed into existing layout conversion operations. However, in general, if possible, one should avoid doing transposes in the user level code. For example, instead of having the input provided normal and then doing a `tl.trans` call in the Triton kernel, it is preferably to provide the input transposed using the `.T` operation in PyTorch.
 
 # Assembly analysis
 * In the ISA, make sure global_load_dwordx4 is used, especially when the load happens in the loop.
