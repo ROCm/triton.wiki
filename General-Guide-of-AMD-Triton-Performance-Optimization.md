@@ -32,8 +32,11 @@ triton.Config(
             {'BLOCK_SIZE_M': 128, 'BLOCK_SIZE_N': 256, 'BLOCK_SIZE_K': 16, 'GROUP_SIZE_M': 1, 'waves_per_eu': 2}, 
             num_warps=4, **num_stages**=2),
 ```
-Specifically when targeting AMD GPUs, triton will employ a stream pipelining approach by streaming data through register buffers.
-When `tl.load` ops feed into `tl.dot` op.
+Specifically when targeting AMD GPUs, triton will employ a stream pipelining approach by streaming data through register buffers. But depending on the workload stream pipelining may also employ one or multiple buffers in shared memory.
+
+### Guidelines
+* When `tl.load` ops feed into `tl.dot` op generally using `num_stages = 2` will result in 1 shared memory buffer for each `tl.load` (e.g. `a` and `b`). Each successive increment of `num_stages` will add another shared memory buffer.
+** Note: If the `tl.load` is using an address from another `tl.load` this will require `num_stages = 3` for 1 shared memory buffer.
 
 ## More Tuning Switches
 * waves_per_eu=n. (Check [section](https://github.com/ROCm/triton/wiki/General-Guide-of-AMD-Triton-Performance-Optimization#understandcompute-the-occupancy-of-the-kernel) for how to compute occupancy) This is new on AMD GPUs. It hints the compiler to reduce vector general purpose register(VGPR) ( \to a level such that occupancy = n could be achieved. This only helps if both of the following satisfy:
