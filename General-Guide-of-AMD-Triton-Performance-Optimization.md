@@ -22,7 +22,7 @@ Control this feature using `num_stages` generally following the [Triton document
 
 1. In `for` loops with **tl.range**:
 ```
-for k in tl.range(start, end, step, **num_stages**=2):
+for k in tl.range(start, end, step, num_stages=2):
   ...
 ```
 
@@ -32,9 +32,10 @@ triton.Config(
             {'BLOCK_SIZE_M': 128, 'BLOCK_SIZE_N': 256, 'BLOCK_SIZE_K': 16, 'GROUP_SIZE_M': 1, 'waves_per_eu': 2}, 
             num_warps=4, **num_stages**=2),
 ```
-Specifically when targeting AMD GPUs, triton will employ a stream pipelining approach by streaming data through registers to shared memory.
+Specifically when targeting AMD GPUs, triton will employ a stream pipelining approach by streaming data through register buffers.
+When `tl.load` ops feed into `tl.dot` op.
 
-
+## More Tuning Switches
 * waves_per_eu=n. (Check [section](https://github.com/ROCm/triton/wiki/General-Guide-of-AMD-Triton-Performance-Optimization#understandcompute-the-occupancy-of-the-kernel) for how to compute occupancy) This is new on AMD GPUs. It hints the compiler to reduce vector general purpose register(VGPR) ( \to a level such that occupancy = n could be achieved. This only helps if both of the following satisfy:
 > 1. The occupancy of the kernel is limited by VGPR usage.
 > 2. The current VGPR usage is only a few above a boundary in Table.1 in [AMD lab notes](https://gpuopen.com/learn/amd-lab-notes/amd-lab-notes-register-pressure-readme/).
