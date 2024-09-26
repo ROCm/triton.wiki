@@ -20,13 +20,13 @@ Software pipelining can improve performance on a variety of workloads by overlap
 
 Control this feature using `num_stages` generally following the [Triton documentation](https://triton-lang.org/main/python-api/generated/triton.language.range.html).
 
-1. In `for` loops with `tl.range`:
+1. In `for` loops with **tl.range**:
 ```
 for k in tl.range(start, end, step, **num_stages**=2):
   ...
 ```
 
-2. Or using `[triton.Config](https://triton-lang.org/main/python-api/generated/triton.Config.html)`.
+2. Or using **[triton.Config](https://triton-lang.org/main/python-api/generated/triton.Config.html)**.
 ```
 triton.Config(
             {'BLOCK_SIZE_M': 128, 'BLOCK_SIZE_N': 256, 'BLOCK_SIZE_K': 16, 'GROUP_SIZE_M': 1, 'waves_per_eu': 2}, 
