@@ -17,6 +17,7 @@ This is about the amount of memory access and computation assigned to each CU. I
 
 ## Software Pipelining
 Software pipelining can improve performance on a variety of workloads by overlapping memory access with compute. 
+> Note: This section applies to [commit](https://github.com/triton-lang/triton/commit/a70d5856ff2e8e15bf259c6a0bcbff3061fc15e9) and beyond.
 
 Control this feature using `num_stages` generally following the [Triton documentation](https://triton-lang.org/main/python-api/generated/triton.language.range.html).
 
@@ -26,7 +27,7 @@ for k in tl.range(start, end, step, num_stages=2):
   ...
 ```
 
-2. Or using **[triton.Config](https://triton-lang.org/main/python-api/generated/triton.Config.html)**.
+2. Or using **[triton.Config](https://triton-lang.org/main/python-api/generated/triton.Config.html)**. This sets globally on the function and applies to all `for` loops in the function with `tl.load -> tl.dot`.
 ```
 triton.Config(
             {'BLOCK_SIZE_M': 128, 'BLOCK_SIZE_N': 256, 'BLOCK_SIZE_K': 16, 'GROUP_SIZE_M': 1, 'waves_per_eu': 2}, 
