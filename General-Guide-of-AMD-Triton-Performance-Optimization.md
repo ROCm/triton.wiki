@@ -17,30 +17,29 @@ This is about the amount of memory access and computation assigned to each CU. I
 
 ## Software Pipelining
 Software pipelining can improve performance on a variety of workloads by overlapping memory access with compute. 
-> Note: This section applies to [commit](https://github.com/triton-lang/triton/commit/a70d5856ff2e8e15bf259c6a0bcbff3061fc15e9) and beyond.
+> Note: The control described in this section _only_ applies to triton at commit [a70d5856ff2e](https://github.com/triton-lang/triton/commit/a70d5856ff2e8e15bf259c6a0bcbff3061fc15e9) and beyond.
 
-Control this feature using `num_stages` generally following the [Triton documentation](https://triton-lang.org/main/python-api/generated/triton.language.range.html).
+You can control pipelining behavior using `num_stages`: 
 
-1. In `for` loops with **tl.range**:
-```
+1. In [`tl.range`](https://triton-lang.org/main/python-api/generated/triton.language.range.html) of a `for` loop for that specific loop:
+```python
 for k in tl.range(start, end, step, num_stages=2):
   ...
 ```
 
-2. Or using **[triton.Config](https://triton-lang.org/main/python-api/generated/triton.Config.html)**. This sets globally on the function and applies to all `for` loops in the function with `tl.load -> tl.dot`.
+2. Or using [`triton.Config`](https://triton-lang.org/main/python-api/generated/triton.Config.html). This sets globally on the function and applies to all `for` loops in the function with `tl.load -> tl.dot`.
+```python
+triton.Config(..., num_stages=2),
 ```
-triton.Config(
-            {'BLOCK_SIZE_M': 128, 'BLOCK_SIZE_N': 256, 'BLOCK_SIZE_K': 16, 'GROUP_SIZE_M': 1, 'waves_per_eu': 2}, 
-            num_warps=4, **num_stages**=2),
-```
+
 Specifically when targeting AMD GPUs, triton will employ a stream pipelining approach by streaming data through register buffers. But depending on the workload stream pipelining may also allocate one or multiple buffers in shared memory.
 
 ### Guidelines
-* When `num_stages = 1` no stream pipelining will occur but a shared memory buffer will be created for each `tl.load` that feeds a `tl.dot`.
-* When `tl.load` ops feed into `tl.dot` op generally using `num_stages = 2` will result in 1 shared memory buffer for each `tl.load` (e.g. `a` and `b`). Each successive increment of `num_stages` will add an additional shared memory buffer and ping-pong between them.
+* When `num_stages = 1` no stream pipelining will occur; but a shared memory buffer will be created by a later code generation pass for each `tl.load` that feeds a `tl.dot`.
+* When `tl.load` ops feed into `tl.dot` op, generally using `num_stages = 2` will result in 1 shared memory buffer for each `tl.load` (e.g. `a` and `b`). Each successive increment of `num_stages` will add an additional shared memory buffer and ping-pong between them.
   * Note: If the `tl.load` is using an address loaded from another `tl.load` this will require `num_stages = 3` for 1 shared memory buffer. The chaining of loads in this way will require an extra stage for each `tl.load` in the chain.
-* When a `tl.load` does not feed a `tl.dot` or another `tl.load` it may be stream pipelined and will ping-pong between `num_stages` buffers in registers. Thus while the loop is loading the next data tile it may compute on the previously loaded buffer already in registers.
-  * Note: You must use the `tl.range` to specify `num_stages` when the loads do not feed `tl.dot`.
+* When a `tl.load` does not feed a `tl.dot` or another `tl.load` it may still be stream pipelined and will ping-pong between `num_stages` buffers in registers. Thus while the loop is loading the next data tile it may compute on the previously loaded buffer already in registers.
+  * Note: You must use the `tl.range` to specify `num_stages` when the loads do not feed `tl.dot` because by default `triton.Config` only applies to loads feeding into `tl.dot` ops.
 
 ## More Tuning Switches
 * waves_per_eu=n. (Check [section](https://github.com/ROCm/triton/wiki/General-Guide-of-AMD-Triton-Performance-Optimization#understandcompute-the-occupancy-of-the-kernel) for how to compute occupancy) This is new on AMD GPUs. It hints the compiler to reduce vector general purpose register(VGPR) ( \to a level such that occupancy = n could be achieved. This only helps if both of the following satisfy:
