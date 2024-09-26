@@ -33,7 +33,7 @@ triton.Config(
             {'BLOCK_SIZE_M': 128, 'BLOCK_SIZE_N': 256, 'BLOCK_SIZE_K': 16, 'GROUP_SIZE_M': 1, 'waves_per_eu': 2}, 
             num_warps=4, **num_stages**=2),
 ```
-Specifically when targeting AMD GPUs, triton will employ a stream pipelining approach by streaming data through register buffers. But depending on the workload stream pipelining may also employ one or multiple buffers in shared memory.
+Specifically when targeting AMD GPUs, triton will employ a stream pipelining approach by streaming data through register buffers. But depending on the workload stream pipelining may also allocate one or multiple buffers in shared memory.
 
 ### Guidelines
 * When `num_stages = 1` no stream pipelining will occur but a shared memory buffer will be created for each `tl.load` that feeds a `tl.dot`.
