@@ -39,6 +39,7 @@ Specifically when targeting AMD GPUs, triton will employ a stream pipelining app
 * When `tl.load` ops feed into `tl.dot` op generally using `num_stages = 2` will result in 1 shared memory buffer for each `tl.load` (e.g. `a` and `b`). Each successive increment of `num_stages` will add an additional shared memory buffer and ping-pong between them.
   * Note: If the `tl.load` is using an address loaded from another `tl.load` this will require `num_stages = 3` for 1 shared memory buffer. The chaining of loads in this way will require an extra stage for each `tl.load` in the chain.
 * When a `tl.load` does not feed a `tl.dot` or another `tl.load` it may be stream pipelined and will ping-pong between `num_stages` buffers in registers. Thus while the loop is loading the next data tile it may compute on the previously loaded buffer already in registers.
+  * Note: You must use the `tl.range` to specify `num_stages` when the loads do not feed `tl.dot`.
 
 ## More Tuning Switches
 * waves_per_eu=n. (Check [section](https://github.com/ROCm/triton/wiki/General-Guide-of-AMD-Triton-Performance-Optimization#understandcompute-the-occupancy-of-the-kernel) for how to compute occupancy) This is new on AMD GPUs. It hints the compiler to reduce vector general purpose register(VGPR) ( \to a level such that occupancy = n could be achieved. This only helps if both of the following satisfy:
