@@ -36,7 +36,7 @@ Specifically when targeting AMD GPUs, triton will employ a stream pipelining app
 
 ### Guidelines
 * When `num_stages = 1` no stream pipelining will occur but a shared memory buffer will be created for each `tl.load` that feeds a `tl.dot`.
-* When `tl.load` ops feed into `tl.dot` op generally using `num_stages = 2` will result in 1 shared memory buffer for each `tl.load` (e.g. `a` and `b`). Each successive increment of `num_stages` will add another shared memory buffer.
+* When `tl.load` ops feed into `tl.dot` op generally using `num_stages = 2` will result in 1 shared memory buffer for each `tl.load` (e.g. `a` and `b`). Each successive increment of `num_stages` will add an additional shared memory buffer and ping-pong between them.
   * Note: If the `tl.load` is using an address from another `tl.load` this will require `num_stages = 3` for 1 shared memory buffer.
 
 ## More Tuning Switches
