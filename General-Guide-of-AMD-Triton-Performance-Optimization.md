@@ -15,12 +15,25 @@ For MI300X, there are 304 CUs, 4 SIMD per CU and wavefront size (warp size) is 6
 
 This is about the amount of memory access and computation assigned to each CU. It is related to the usage of LDS, register and the scheduling of different tasks on a CU.
 
-Here is a list of kernel arguments that can be tuned:
-* num_stages=n. On AMD GPUs, please set num_stages according to the following rules:
-> 1. For kernels with single GEMM, set num_stages=0
-> 2. For kernels with two GEMMs fused (FlashAttention, or any other kernel that fuses 2 GEMMs), set num_stages=1
-> 3. For kernels that fuse a single GEMM with another non GEMM operator (e.g. reLU activation), set  num_stages=0
-> 4. For kernels that have no GEMMs, set num_stages to 1
+## Software Pipelining
+Software pipelining can improve performance on a variety of workloads by overlapping memory access with compute. 
+
+Control this feature using `num_stages` generally following the [Triton documentation](https://triton-lang.org/main/python-api/generated/triton.language.range.html).
+
+1. In `for` loops with `tl.range`:
+```
+for k in tl.range(start, end, step, **num_stages**=2):
+  ...
+```
+
+2. Or using `[triton.Config](https://triton-lang.org/main/python-api/generated/triton.Config.html)`.
+```
+triton.Config(
+            {'BLOCK_SIZE_M': 128, 'BLOCK_SIZE_N': 256, 'BLOCK_SIZE_K': 16, 'GROUP_SIZE_M': 1, 'waves_per_eu': 2}, 
+            num_warps=4, **num_stages**=2),
+```
+Specifically when targeting AMD GPUs, triton will employ a stream pipelining approach by streaming data through registers to shared memory.
+
 
 * waves_per_eu=n. (Check [section](https://github.com/ROCm/triton/wiki/General-Guide-of-AMD-Triton-Performance-Optimization#understandcompute-the-occupancy-of-the-kernel) for how to compute occupancy) This is new on AMD GPUs. It hints the compiler to reduce vector general purpose register(VGPR) ( \to a level such that occupancy = n could be achieved. This only helps if both of the following satisfy:
 > 1. The occupancy of the kernel is limited by VGPR usage.
