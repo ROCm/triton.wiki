@@ -17,9 +17,8 @@ This is about the amount of memory access and computation assigned to each CU. I
 
 ## Software Pipelining
 Software pipelining can improve performance on a variety of workloads by overlapping memory access with compute. 
-> Note: The control described in this section _only_ applies to triton at commit [a70d5856ff2e](https://github.com/triton-lang/triton/commit/a70d5856ff2e8e15bf259c6a0bcbff3061fc15e9) and beyond.
 
-You can control pipelining behavior using `num_stages`: 
+You can control pipelining behavior using the `num_stages` kernel argument: 
 
 1. In [`tl.range`](https://triton-lang.org/main/python-api/generated/triton.language.range.html) of a `for` loop for that specific loop:
 ```python
@@ -32,14 +31,37 @@ for k in tl.range(start, end, step, num_stages=2):
 triton.Config(..., num_stages=2),
 ```
 
-Specifically when targeting AMD GPUs, triton will employ a stream pipelining approach by streaming data through register buffers. But depending on the workload stream pipelining may also allocate one or multiple buffers in shared memory.
+When targeting AMD GPUs, Triton will employ a stream pipelining approach by streaming data through register buffers (instead of directly to shared memory). Depending on the workload stream pipelining may also allocate one or multiple buffers in shared memory.
 
 ### Guidelines
-* When `num_stages = 1` no stream pipelining will occur; but a shared memory buffer will be created by a later code generation pass for each `tl.load` that feeds a `tl.dot`.
-* When `tl.load` ops feed into `tl.dot` op, generally using `num_stages = 2` will result in 1 shared memory buffer for each `tl.load` (e.g. `a` and `b`). Each successive increment of `num_stages` will add an additional shared memory buffer and ping-pong between them.
-  * Note: If the `tl.load` is using an address loaded from another `tl.load` this will require `num_stages = 3` for 1 shared memory buffer. The chaining of loads in this way will require an extra stage for each `tl.load` in the chain.
-* When a `tl.load` does not feed a `tl.dot` or another `tl.load` it may still be stream pipelined and will ping-pong between `num_stages` buffers in registers. Thus while the loop is loading the next data tile it may compute on the previously loaded buffer already in registers.
-  * Note: You must use the `tl.range` to specify `num_stages` when the loads do not feed `tl.dot` because by default `triton.Config` only applies to loads feeding into `tl.dot` ops.
+
+The usage of `num_stages` depends on the type of kernel. When `num_stages=1` no pipelining will occur, irrespective of the type of the kernel.
+
+#### GEMM kernels
+* GEMM kernels that have direct loads will benefit from using `num_stages=2`. This can be specified as a kernel argument, or provided in the `triton.Config` list as part of autotuning. Direct loads are those whose input pointers are based on offsets from a base pointer that is provided as a kernel argument. For example, [this](https://github.com/triton-lang/triton/blob/main/python/tutorials/03-matrix-multiplication.py#L299) is a direct load.
+
+* GEMM kernels with indirect loads will benefit from using `num_stages=3`. [This](https://github.com/vllm-project/vllm/blob/main/vllm/model_executor/layers/fused_moe/fused_moe.py#L141) is an example of an indirect load, because the offsets are not known by the kernel arguments directly but need to be loaded from global memory.
+
+One may use larger values for `num_stages`. However, because the destination for loads are registers (instead of shared memory), there is the possibility of causing register spills. Typically values of 2 and 3 in accordance with the rules above should work well to hide global load latencies.
+
+#### Fused GEMM kernels
+* Currently, it is recommended to set `num_stages=1` for fused GEMM kernels that are compute bound (for example, flash attention kernels used in prefill). Using more pipeline stages typically results in register spills as fused GEMM kernels have at least three inputs.
+* For memory bound fused GEMM kernels, `num_stages=2` will help with pipelining. Kernels like paged attention that perform indirect loads will need to use `num_stages=3` similar to GEMM kernels.
+
+If performance is suboptimal when using `num_stages > 1`, please inspect the assembly for register spills. If spills occur, please do not use pipelining.
+
+#### Elementwise kernels
+A third category of kernels are elementwise kernels like layernorm or softmax. These are kernels with no `tl.dot`. Software pipelining works for these kernels, but Triton's rules for pipelining non-GEMM kernels are slightly different.
+
+First, the loop that must be pipelined must be the inner loop. Persistent kernels may have outer `for` or `while` loops, and pipelining does not work across these.
+
+Second, the loop must use `tl.range`. Pipeline can then be specified as
+
+```python
+for i in tl.range(start, end, step, num_stages=<n>):
+...
+```
+The input to the `num_stages` argument to `tl.range` can be provided as a kernel argument, or through autotuning. However, unlike GEMM kernels, it will not be automatically picked up unless provided to `tl.range`.
 
 ## More Tuning Switches
 * waves_per_eu=n. (Check [section](https://github.com/ROCm/triton/wiki/General-Guide-of-AMD-Triton-Performance-Optimization#understandcompute-the-occupancy-of-the-kernel) for how to compute occupancy) This is new on AMD GPUs. It hints the compiler to reduce vector general purpose register(VGPR) ( \to a level such that occupancy = n could be achieved. This only helps if both of the following satisfy:
@@ -277,4 +299,23 @@ else
 fi
 ```
 
-Note (names are in alphabetical order): Jason Furmanek, Vinayak Gokhale, Jack Taylor, Peng Sun, Simon Waters, Shucai Xiao, Lei Zhang, and Lixun Zhang contribute to the contents together.
+# Appendix
+## Generating assembly
+If you wish to inspect the static assembly for your kernel, you can use the `AMDGCN_ENABLE_DUMP=1` environment variable. You may want to pipe your output to a text file like so
+
+`AMDGCN_ENABLE_DUMP=1 python <kernel_file>.py > asm.amdgcn 2>&1`
+
+as otherwise, it can take a long time and might also be difficult to inspect if just printed to the terminal.
+
+There will be one kernel compiled per autotune config per run. Typically we only care about the assembly of the kernel that actually was used which is the winner of the autotuning. To do this, you can identify the winner by first running
+
+`TRITON_PRINT_AUTOTUNING=1 python <kernel_file>.py`
+
+This will print the winning config. You may then comment out all other configs and generate the assembly as above.
+
+Assembly is also available in the Triton cache under `/root/.triton/cache` (note that this path will have all kernels compiled stored as folders with alphanumeric names and one would have to navigate to the one generated for your kernel which can be done by deleting the cache at each run).
+
+## Generating the Triton IRs
+This can be done using the `MLIR_ENABLE_DUMP=1` environment variable. Similar to assembly (see above), this will also be generated per compiled kernel, and can also be found in the Triton cache.
+
+Note (names are in alphabetical order): Jason Furmanek, Vinayak Gokhale, Jack Taylor, Peng Sun, Simon Waters, Shucai Xiao, Lei Zhang, and Lixun Zhang contributed to the contents together.
