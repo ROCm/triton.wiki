@@ -124,19 +124,10 @@ The general guideline is:
 * Omniperf builds upon rocprof but provides more guided analysis. The instructions for omniperf are located at: [Welcome to the Omniperf Documentation! — Omniperf documentation](https://rocm.github.io/omniperf/).
 
 # Understand/Compute the occupancy of the kernel
-* Get the VGPR count, search for .vgpr_count in the ISA, say it is N
-* Get the allocated LDS following the steps (say you got L for the kernel)
-> 1. `export MLIR_ENABLE_DUMP=1`
-> 2.`rm -rf ~/.triton/cache`
-> 3. `python kernel.py | | grep "triton_gpu.shared = " | tail -n 1`
-> 4. Look for something like `triton_gpu.shared = 65536`, it means 65536 bytes LDS is allocated for the kernel.
 
-* Get number of waves per workgroup following the steps (say you got nW)
-> 1. `export MLIR_ENABLE_DUMP=1`
-> 2. `rm -rf ~/.triton/cache`
-> 3. `python kernel.py | | grep "triton_gpu.num-warps " | tail -n 1`
-> 4. Look for something like `“triton_gpu.num-warps" = 8` it means 8 waves per workgroup
-
+* Get the VGPR count, search for `.vgpr_count` in the ISA (see Appendix on how to generate the assembly). Let's say the VGPR count is N.
+* Get the allocated LDS, search for `ttg.shared` in the IR (see Appendix on how to generate IR). Let's say this value is L bytes.
+* Get number of waves per workgroup, search for `ttg.num-warps` in the IR. Let's say this value is nW waves per workgroup.
 * Compute occupancy limited by VGPR based on N according to Table.1 in [AMD lab notes](https://gpuopen.com/learn/amd-lab-notes/amd-lab-notes-register-pressure-readme/). Say you got waves per EU as `occ_vgpr`.
 * Compute occupancy limited by LDS based on L by: `occ_lds = floor(65536 / L)`.
 
@@ -144,7 +135,9 @@ Then the occupancy is `occ = min(floor(occ_vgpr * 4 / nW), occ_lds) * nW / 4`
 1. `occ_vgpr * 4` gives the total number of waves on all 4 EUs (SIMDs) per CU
 2. `floor(occ_vgpr * 4 / nW)` gives the occupancy of workgroups per CU regrading VGPR usage
 
-Then the true occ is the minimum of the two. The above logic is available in [occ.sh](https://github.com/ROCm/triton/blob/triton-mlir/scripts/amd/occ.sh).
+Then the true occ is the minimum of the two. The above logic is available in [occ.sh](https://github.com/ROCm/triton/blob/main_perf/python/perf-kernels/tools/occ.sh). 
+
+Occupancy is critical to understand how many waves can be resident on a SIMD within a CU at once. Generally, compute bound large GEMM kernels have an occupancy of 1 or 2 waves per SIMD while memory bound GEMMs can have larger occupancy on account of being skinny GEMMs or GEMVs, and thus using fewer VGPRs and shared memory.
 
 # PyTorch inductor Triton tuning knobs
 * To enable gemm/conv lowerings to triton, requires use of inductor’s max_autotune mode. This will benchmark a static list of triton configs ([conv configs for max autotune](https://github.com/pytorch/pytorch/blob/a1d02b423c6b4ccacd25ebe86de43f650463bbc6/torch/_inductor/kernel/conv.py#L51) +[ matmul configs for max autotune)](https://github.com/pytorch/pytorch/blob/a1d02b423c6b4ccacd25ebe86de43f650463bbc6/torch/_inductor/kernel/mm_common.py#L118) and use the fastest for each shape. (Note: if regular MIOpen/rocBlas is faster for a specific operation, triton will not be used)
