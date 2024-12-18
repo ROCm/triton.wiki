@@ -120,40 +120,25 @@ In Triton, we have different layouts, including blocked layout, shared layout, a
 From the IR here, we can see i32 data is loaded from global memory to registers. With a few element-wise operations in registers, then it is stored in shared memory for the transpose operation, which needs data movement across different threads. With transpose done, it is loaded from LDS to register again, with a few more element-wise operations, they are stored to LDS again. Last step is loaded from LDS to registers and converted to the dot operand layout.
 We can see from the IR that it uses the LDS twice, one is for the transpose, the other is to convert blocked layout to dot operand layout. However, these two do not require multiple LDS accesses. The conversion from `shared1` to `shared2` is a logical conversion and does not come with additional LDS accesses. Instead, it lowers to LDS address calculation for the subsequent LDS read accesses that will read the block transposed instead of normal. But this address calculation has to exist even for the case when the read is normal (just with different addresses).
 
-A note on transpose operations: Some times transpose operations can be absorbed into existing layout conversion operations. However, in general, if possible, one should avoid doing transposes in the user level code. For example, instead of having the input provided normal and then doing a `tl.trans` call in the Triton kernel, it is preferably to provide the input transposed using the `.T` operation in PyTorch.
+A note on transpose operations: Some times transpose operations can be absorbed into existing layout conversion operations. However, in general, if possible, one should avoid doing transposes in the user level code.
 
 # Assembly analysis
 * In the ISA, make sure global_load_dwordx4 is used, especially when the load happens in the loop.
-* In most cases, the LDS load and store should use _b128 as well to minimize the number of LDS access instructions. Note that upstream (Phantom dubs this as backend) may not have _b128 LDS read/write at this moment, so it uses _b64. No matter if you use fork or upstream, the LDS access should have _b64 vector width, for most cases.
+* In most cases, the LDS read and write should use _b128 as well to minimize the number of LDS access instructions. _b64 instructions are also okay.
 * The AMD ISA has s_waitcnt instruction to synchronize the dependency of memory access and computations. The s_waitcnt instructions can have two signals typically in the Triton context
 > 1. lgkmcnt(n): lgkm stands for LDS, GDS, Constant and Message. For our context, it is often related to LDS access. The number n here means the number of such accesses can be left out to continue. For example, 0 means all lgkm access must finish before continuing, and 1 means only 1 lgkm access can be still running asynchronously before proceeding.
 > 2. vmcnt(n): vm means vector memory. This happens when vector memory is accessed, e.g., global load from global memory to vector memory. The variable n here means the same thing as the above.
 
 The general guideline is:
-> 1. Vectorize memory access as much as possible.
-> 2. Ensure synchronization is done efficiently. 
+> 1. Vectorize memory access as much as possible - loads should be dwordx4 and ds reads/writes should be b64 or b128.
+> 2. Ensure synchronization is done efficiently. We don't want to be waiting for LDS or global loads if other instructions could be executed before the barrier.
 > 3. Overlap of instructions to hide latency, but it requires thoughtful analysis of the algorithms. 
-> 4. If you spot anything inefficient, you can trace it back to LLVM IR, TTGIR and even TTIR to see where the problem comes from. If you spot it during compiler optimization, activate the MLIR dump and check which optimization pass caused the problem.
+
+Issues here are typically not able to be solved by the user and must be fixed in the compiler or by the LLVM backend. It would be preferable to contact the Triton team if such issues are spotted so that they can be investigated. It is possible that due to Triton's nature, a fix to your issue may fix it in multiple kernels for many other users.
 
 # Tools (rocprof, omniperf)
 * Rocprof is our profiling tool to collect various performance metrics of a kernel execution. Instructions of rocprof is located at: [ROCProfilerV1 User Manual](https://rocm.docs.amd.com/projects/rocprofiler/en/latest/rocprofv1.html).
 * Omniperf builds upon rocprof but provides more guided analysis. The instructions for omniperf are located at: [Welcome to the Omniperf Documentation! — Omniperf documentation](https://rocm.github.io/omniperf/).
-
-# Understand/Compute the occupancy of the kernel
-
-* Get the VGPR count, search for `.vgpr_count` in the ISA (see Appendix on how to generate the assembly). Let's say the VGPR count is N.
-* Get the allocated LDS, search for `ttg.shared` in the IR (see Appendix on how to generate IR). Let's say this value is L bytes.
-* Get number of waves per workgroup, search for `ttg.num-warps` in the IR. Let's say this value is nW waves per workgroup.
-* Compute occupancy limited by VGPR based on N according to Table.1 in [AMD lab notes](https://gpuopen.com/learn/amd-lab-notes/amd-lab-notes-register-pressure-readme/). Say you got waves per EU as `occ_vgpr`.
-* Compute occupancy limited by LDS based on L by: `occ_lds = floor(65536 / L)`.
-
-Then the occupancy is `occ = min(floor(occ_vgpr * 4 / nW), occ_lds) * nW / 4`         	                                    
-1. `occ_vgpr * 4` gives the total number of waves on all 4 EUs (SIMDs) per CU
-2. `floor(occ_vgpr * 4 / nW)` gives the occupancy of workgroups per CU regrading VGPR usage
-
-Then the true occ is the minimum of the two. The above logic is available in [occ.sh](https://github.com/ROCm/triton/blob/main_perf/python/perf-kernels/tools/occ.sh). 
-
-Occupancy is critical to understand how many waves can be resident on a SIMD within a CU at once. Generally, compute bound large GEMM kernels have an occupancy of 1 or 2 waves per SIMD while memory bound GEMMs can have larger occupancy on account of being skinny GEMMs or GEMVs, and thus using fewer VGPRs and shared memory.
 
 # PyTorch inductor Triton tuning knobs
 * To enable gemm/conv lowerings to triton, requires use of inductor’s max_autotune mode. This will benchmark a static list of triton configs ([conv configs for max autotune](https://github.com/pytorch/pytorch/blob/a1d02b423c6b4ccacd25ebe86de43f650463bbc6/torch/_inductor/kernel/conv.py#L51) +[ matmul configs for max autotune)](https://github.com/pytorch/pytorch/blob/a1d02b423c6b4ccacd25ebe86de43f650463bbc6/torch/_inductor/kernel/mm_common.py#L118) and use the fastest for each shape. (Note: if regular MIOpen/rocBlas is faster for a specific operation, triton will not be used)
@@ -326,5 +311,22 @@ Assembly is also available in the Triton cache under `/root/.triton/cache` (note
 
 ## Generating the Triton IRs
 This can be done using the `MLIR_ENABLE_DUMP=1` environment variable. Similar to assembly (see above), this will also be generated per compiled kernel, and can also be found in the Triton cache.
+
+## Understand/Compute the occupancy of the kernel
+
+* Get the VGPR count, search for `.vgpr_count` in the ISA (see Appendix on how to generate the assembly). Let's say the VGPR count is N.
+* Get the allocated LDS, search for `ttg.shared` in the IR (see Appendix on how to generate IR). Let's say this value is L bytes.
+* Get number of waves per workgroup, search for `ttg.num-warps` in the IR. Let's say this value is nW waves per workgroup.
+* Compute occupancy limited by VGPR based on N according to Table.1 in [AMD lab notes](https://gpuopen.com/learn/amd-lab-notes/amd-lab-notes-register-pressure-readme/). Say you got waves per EU as `occ_vgpr`.
+* Compute occupancy limited by LDS based on L by: `occ_lds = floor(65536 / L)`.
+
+Then the occupancy is `occ = min(floor(occ_vgpr * 4 / nW), occ_lds) * nW / 4`         	                                    
+1. `occ_vgpr * 4` gives the total number of waves on all 4 EUs (SIMDs) per CU
+2. `floor(occ_vgpr * 4 / nW)` gives the occupancy of workgroups per CU regrading VGPR usage
+
+Then the true occ is the minimum of the two. The above logic is available in [occ.sh](https://github.com/ROCm/triton/blob/main_perf/python/perf-kernels/tools/occ.sh). 
+
+Occupancy is critical to understand how many waves can be resident on a SIMD within a CU at once. Generally, compute bound large GEMM kernels have an occupancy of 1 or 2 waves per SIMD while memory bound GEMMs can have larger occupancy on account of being skinny GEMMs or GEMVs, and thus using fewer VGPRs and shared memory.
+
 
 Note (names are in alphabetical order): Jason Furmanek, Vinayak Gokhale, Jack Taylor, Peng Sun, Simon Waters, Shucai Xiao, Lei Zhang, and Lixun Zhang contributed to the contents together.
