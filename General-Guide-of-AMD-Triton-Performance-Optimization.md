@@ -2,8 +2,9 @@ This document introduces the general steps for Triton kernel optimization. Overa
 
 # Hardware resource utilization
 
-Each GPU has many Compute Units (CUs), and different CUs do computation in parallel, so how many CUs a kernel can allocate its task on is the first thing to consider. For MI300X, we want our grid to have at least 1024 thread blocks/workgroups (WGs), and the more the merrier. To increase the hardware utilization, generally more parallelism needs to be found in the algorithm (e.g. using larger split-K for GEMMs).
-Hardware resources can be queried with the command `rocminfo` (in the folder `/opt/rocm/bin`). For instance, wan query # of computes, # of SIMD, and wavefront size as:
+AMD GPUs use a grid of workgroups of waves of threads to operate on a kernel. Each GPU has many Compute Units (CUs), and different CUs do computation in parallel. One or more workgroups can be allocated to a CU. A large grid is typically better, provided the size of the subproblem processed by each workgroup is not too small. To increase the hardware utilization, generally more parallelism needs to be found in the algorithm.
+
+Hardware resources can be queried with the command `rocminfo` (in the folder `/opt/rocm/bin`). For instance, one can query # of computes, # of SIMD, and wavefront size as:
 
 * rocminfo | grep "Compute Unit"
 * rocminfo | grep "SIMD"
@@ -11,9 +12,9 @@ Hardware resources can be queried with the command `rocminfo` (in the folder `/o
 
 For MI300X, there are 304 CUs, 4 SIMD per CU and wavefront size (warp size) is 64.
 
-# Autotunable kernel configurations & environment variables
+# Autotunable kernel configurations
 
-This is about the amount of memory access and computation assigned to each CU. It is related to the usage of LDS, register and the scheduling of different tasks on a CU.
+This section goes over the kernel arguments that can be controlled by the user to improve performance of their kernel.
 
 ## Software Pipelining
 Software pipelining can improve performance on a variety of workloads by overlapping memory access with compute. 
@@ -63,25 +64,40 @@ for i in tl.range(start, end, step, num_stages=<n>):
 ```
 The input to the `num_stages` argument to `tl.range` can be provided as a kernel argument, or through autotuning. However, unlike GEMM kernels, it will not be automatically picked up unless provided to `tl.range`.
 
-## More Tuning Switches
-* waves_per_eu=n. (Check [section](https://github.com/ROCm/triton/wiki/General-Guide-of-AMD-Triton-Performance-Optimization#understandcompute-the-occupancy-of-the-kernel) for how to compute occupancy) This is new on AMD GPUs. It hints the compiler to reduce vector general purpose register(VGPR) ( \to a level such that occupancy = n could be achieved. This only helps if both of the following satisfy:
-> 1. The occupancy of the kernel is limited by VGPR usage.
-> 2. The current VGPR usage is only a few above a boundary in Table.1 in [AMD lab notes](https://gpuopen.com/learn/amd-lab-notes/amd-lab-notes-register-pressure-readme/).
+## Waves per EU
+This can be specified by the kernel argument `waves_per_eu=n`. This is a hint to the compiler to reduce vector general purpose register (VGPR) utilization to a level such that occupancy = n could be achieved. This only helps if both of the following are satisfied:
 
-> For example, according to Table.1 in the [AMD lab notes](https://gpuopen.com/learn/amd-lab-notes/amd-lab-notes-register-pressure-readme/), the available VGPR is 512 per Execution Unit (EU) and VGPR is allocated at the unit of 16. If the current VGPR usage is 170, the actual requested VGPR will be 176, so the occupancy is only 2 waves/CU since 176 x 3 > 512. Then if we set waves_per_eu to 3, the LLVM backend will try to bring VGPR usage down so that we might fit 3 waves/EU.
-* Tile sizes: BLOCK_M, BLOCK_N, BLOCK_K. This needs to be tuned. We want tile sizes large enough to maximize the efficiency of memory-to-computation ratio, but small enough to parallelize the greatest number of WGs at the grid level.
-* `matrix_instr_nonkdim`: this is an experimental feature for FA-like kernels. It can choose the size of MFMA instruction used. For GEMM kernels on MI300X, we found that mfma_16x16 has better performance than mfma_32x32 even for large tile/GEMM sizes.
-> 1. `Matrix_instr_nonkdim = 16`: mfma_16x16 is used
-> 2. `Matrix_instr_nonkdim = 32`: mfma_32x32 is used
+1. The occupancy of the kernel is limited by VGPR usage. See [section](https://github.com/ROCm/triton/wiki/General-Guide-of-AMD-Triton-Performance-Optimization#understandcompute-the-occupancy-of-the-kernel) for how to compute occupancy.
 
-* There is one environment variable that should be turned on in most cases:
->  `OPTIMIZE_EPILOGUE=1` will enable the optimize_epilogue pass, which removes the convert_layout in the epilogue. By default, the results of MFMA instruction are converted to blocked layout, which leads to global_store with maximum vector length, i.e. global_store_dwordx4. This is done implicitly with LDS as the intermediate buffer to achieve data exchange between threads. And padding is used in LDS to avoid bank conflicts. This usually leads to extra LDS usage which may reduce occupancy. Setting `OPTIMIZE_EPILOGUE=1` will have the effect of storing the result in the MFMA layout. This reduces the efficiency of global stores but has insignificant influence on kernel execution time.
+2. The current VGPR usage is only a few above a boundary in Table.1 in [AMD lab notes](https://gpuopen.com/learn/amd-lab-notes/amd-lab-notes-register-pressure-readme/).
 
-> Note that this variable is not turned on by default since it only works with `tt.store` but not `tt.atomic_add`, which is used in split-k and stream-k GEMM kernels. We are working on enabling it with `tt.atomic_add` and turning it on by default.
+For example, according to Table.1 in the [AMD lab notes](https://gpuopen.com/learn/amd-lab-notes/amd-lab-notes-register-pressure-readme/), the available VGPR is 512 per Execution Unit (EU) and VGPR is allocated at the unit of 16. If the current VGPR usage is 170, the actual requested VGPR will be 176. This limits occupancy to a maximum of 2 waves per EU because 176 x 2 = 352 which is less than 512, but 176 x 3 is larger than 512. If we set waves_per_eu to 3, the LLVM backend will try to bring VGPR usage down so that we might fit 3 waves/EU. However, this is unlikely to always work as some times registers need to have long live ranges and cannot be reduced.
+
+## Block sizes
+This is also often referred to as tile sizes, although the BLOCK nomenclature is more common in Triton. We assume the reader is familiar with how GEMM computation is tiled on GPUs. BLOCK_M and BLOCK_N are the block sizes 
+
+We want tile sizes large enough to maximize the efficiency of memory-to-computation ratio, but small enough to parallelize the greatest number of WGs at the grid level. Consider a GEMM of shape 4096 x 4096. If we use a block size of 256 x 256, we will only have 16 blocks in the M and N dimension, for a total of 256 blocks. This is less than 304, which is the number of CUs we have on a MI300X. As such, using this tile size will result in only 84% utilization. Using a block size of 128 x 128 results in 1024 blocks. However, with 304 CUs, we will end up with (1024/304) / (ceil(1024/304)) which is also equal to 84% utilization. 128 x 256 and 256 x 128 also result in the same utilization. A block size of 64 x 64 results in larger utilization, as does a block size of 128 x 64 (94% and 99% respectively). This kind of analysis would need to be done when setting values for BLOCK_M and BLOCK_N in the autotune configs list.
+
+The block size along the K dimension does not directly inform the utilization, as it is the reduction dimension. However, an optimal K block size is one that results in 512 contiguous bytes of data. For fp16 or bf16 data types, this would be a BLOCK_K of 256.
+
+Elementwise kernels are typically memory bound. For these, we want to have at least 16-32 KiB of global load instructions in flight. This would imply a BLOCK_SIZE of 8192 or 16384, if using 2 byte datatypes. As an aside, it is recommended for elementwise kernels to perform their computation in the `tl.float32` datatype.
+
+## MFMA instruction type
+
+Triton supports two MFMA instructions for the bf16 and fp16 datatypes, and two for the fp8 and bf8 datatypes. These can be set by the `matrix_instr_nonkdim` kernel argument. For GEMM kernels on MI300X, we found that setting this parameter to 16 has better performance. On fused GEMM kernels, setting it to 32 has better performance. The instructions are
+
+> 1. v_mfma_f32_32x32x8_{f16,bf16} and v_mfma_f32_32x32x16_{fp8,bf8}
+> 2. v_mfma_f32_16x16x16_{f16,bf16} and v_mfma_f32_16x16x32_{fp8,bf8}
+
+The dimensions are listed out as mxnxk so the "nonkdim" would be 32 for (1) and 16 for (2).
+
+## kpack
+
+This is a kernel argument that optimizes shared memory accesses. It should be set to 2 for GEMMs and left unset for other kernels.
 
 # Memory access efficiency
 GPU has global memory, local data share (LDS, shared memory), and register. We know that global memory has high access latency and size is big. LDS access has much lower latency, but size is small. Register access is the fastest yet smallest among the three.
-Overall, we want data in global memory to be loaded/stored as few times as possible. If different threads in a block need to access the same data, these data should be first transferred from global memory to LDS, then accessed by different threads in a workgroup.
+Generally, we want data in global memory to be loaded/stored as few times as possible.
 
 # IR analysis
 In Triton, we have different layouts, including blocked layout, shared layout, and sliced layout, and MFMA layout. From the Triton GPU IR, we can know in which memory each computation is performed. Here is a snippet of IR from the Flash Attention (FA) decode int4 KV program. It is to dequantize the int4 KV from int4 data type to fp16.
